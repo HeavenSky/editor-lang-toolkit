@@ -2,6 +2,13 @@
 
 **English** · [简体中文](./zh/CHANGELOG.md)
 
+## v0.0.7 2026-11-30 More reliable language tools
+
+### Fixed
+
+- Language servers start and stop more reliably as the active editor and workspace change.
+- Python debug activation, TOML highlighting and ANSI terminal log rendering handle more input cases safely.
+
 ## v0.0.6 2026-11-11 TOML crash fixes and settings clarity
 
 **Changed**:

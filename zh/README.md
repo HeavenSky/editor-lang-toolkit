@@ -31,6 +31,8 @@ VS Code 给 JSON 内置了完整的语言服务，YAML 却只有语法高亮，T
 
 ## 边写边发现配置错误
 
+校验会跟随实际打开的文档，包括插件启动后才打开的文件。
+
 编辑 YAML 和 TOML 时按 JSON Schema 实时校验，补全和悬停提示也来自同一份 schema。YAML 依次从 modeline、文档内的 `$schema`、`yaml.schemas` 设置和 SchemaStore 目录查找 schema；TOML 从 `.taplo.toml` 读取关联。完整规则见[为 YAML 与 TOML 指定 schema](docs/schemas.md)。
 
 ![YAML 文件里的补全，候选值与说明都取自 JSON Schema](../media/screenshots/yaml-completion.png)

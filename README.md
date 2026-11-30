@@ -29,6 +29,8 @@ VS Code ships a full language service for JSON, but only a syntax grammar for YA
 
 ## Catch config mistakes as you type
 
+Validation follows the documents you actually open, including files opened after the extension starts.
+
 YAML and TOML files are validated against JSON Schema while you edit, and the same schema drives completion and hover. YAML picks the schema from a modeline, an inline `$schema`, the `yaml.schemas` setting or the SchemaStore catalog; TOML reads its associations from `.taplo.toml`. See [Validate YAML and TOML against a schema](docs/schemas.md) for the full rules.
 
 ![Completion in a YAML file, with values and descriptions taken from its JSON Schema](media/screenshots/yaml-completion.png)
