@@ -34,7 +34,7 @@ Fix: click **Reload Window**, or keep working; the new grammar applies after the
 
 **`Failed to update the TOML grammar: HTTP 404`, or another reason after the colon.**
 Cause: the grammar URL is unreachable, the response was not a valid TOML grammar, or the extension folder is read-only.
-Fix: check `langToolkit.toml.grammarUpdate.url` and your network; the bundled grammar keeps working meanwhile. See [Control network access](network.md).
+Check your network and `langToolkit.toml.grammarUpdate.url` in your user settings. The current grammar stays in use. See [Control network access](network.md).
 
 ## ANSI files
 

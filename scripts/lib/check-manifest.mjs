@@ -125,11 +125,14 @@ function deepEqual(a, b) {
 	if (a === b) return true;
 	const type = jsonType(a);
 	if (type !== jsonType(b)) return false;
-	if (type === "array") return a.length === b.length && a.every((value, index) => deepEqual(value, b[index]));
+	if (type === "array")
+		return a.length === b.length && a.every((value, index) => deepEqual(value, b[index]));
 	if (type !== "object") return false;
 	const keys = Object.keys(a);
-	return keys.length === Object.keys(b).length &&
-		keys.every(key => Object.hasOwn(b, key) && deepEqual(a[key], b[key]));
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every(key => Object.hasOwn(b, key) && deepEqual(a[key], b[key]))
+	);
 }
 
 /**
@@ -154,6 +157,14 @@ function analyzeConfigDefaults(manifest) {
 		}
 		return true;
 	};
+	const checkDefaultType = (key, prop) => {
+		if (!prop.type || matchesSchemaType(prop.default, prop.type)) return true;
+		issues.push({
+			message: `${key} 的 default 类型与声明的 type ${JSON.stringify(prop.type)} 不一致: 实际是 ${jsonType(prop.default)}`,
+			fix: null,
+		});
+		return false;
+	};
 
 	for (const configuration of entries) {
 		for (const [key, prop] of Object.entries(configuration.properties ?? {})) {
@@ -161,7 +172,15 @@ function analyzeConfigDefaults(manifest) {
 
 			if (prop.type === "object") {
 				if (!("additionalProperties" in prop)) {
-					issues.push({ message: `${key} 是 object 配置但缺少 additionalProperties`, fix: null });
+					issues.push({
+						message: `${key} 是 object 配置但缺少 additionalProperties`,
+						fix: null,
+					});
+				} else if (!["boolean", "object"].includes(jsonType(prop.additionalProperties))) {
+					issues.push({
+						message: `${key} 的 additionalProperties 必须是布尔值或 schema 对象`,
+						fix: null,
+					});
 				}
 				const parent = prop.default;
 				// null 或标量承载不了 nested 默认值, 下面的对比会直接抛 TypeError; 报出可定位的
@@ -176,33 +195,31 @@ function analyzeConfigDefaults(manifest) {
 				const nested = prop.properties;
 				if (!nested) continue;
 
-				for (const [name, child] of Object.entries(nested)) {
-					if (!("default" in child)) {
-						issues.push({ message: `${key}.properties.${name} 缺少 default`, fix: null });
-					}
-				}
 				// 父 default 只覆盖部分 nested 键时, 缺的键既出现在设置界面又无默认值,
 				// 与第 3 条是同一类静默漂移, 一并报出。
-				for (const name of Object.keys(nested)) {
+				for (const [name, child] of Object.entries(nested)) {
+					const childKey = `${key}.properties.${name}`;
+					const declared = hasDefault(childKey, child);
+					const valid = declared && checkDefaultType(childKey, child);
 					if (!Object.hasOwn(parent, name)) {
 						// 子键自己声明了 default 时两边值都已在清单里, 补进父 default 即可对齐。
-						const fix =
-							nested[name] && "default" in nested[name]
-								? { kind: "parent-add", key, name }
-								: null;
+						const fix = valid ? { kind: "parent-add", key, name } : null;
 						issues.push({ message: `${key} 的 default 缺少 nested 键: ${name}`, fix });
-					} else if (nested[name] && "default" in nested[name]) {
-						if (!deepEqual(nested[name].default, parent[name])) {
-							issues.push({
-								message: `${key} 的 nested default 与父 default 不一致: ${name}`,
-								fix: { kind: "nested-sync", key, name },
-							});
-						}
+					} else if (declared && !deepEqual(child.default, parent[name])) {
+						const parentMatches =
+							!child.type || matchesSchemaType(parent[name], child.type);
+						issues.push({
+							message: `${key} 的 nested default 与父 default 不一致: ${name}`,
+							fix: parentMatches ? { kind: "nested-sync", key, name } : null,
+						});
 					}
 				}
 				for (const name of Object.keys(parent)) {
 					if (!Object.hasOwn(nested, name)) {
-						issues.push({ message: `${key} 的 default 含有 schema 未声明的键: ${name}`, fix: null });
+						issues.push({
+							message: `${key} 的 default 含有 schema 未声明的键: ${name}`,
+							fix: null,
+						});
 					}
 				}
 
@@ -225,12 +242,7 @@ function analyzeConfigDefaults(manifest) {
 
 			// default 的类型与 schema 的 type 一致: 错位 (例: type: "boolean" 配 default: "true")
 			// 时设置界面与运行时各读各的, 不报错也不可见, 所以按 JSON 值的实际类型对照校验。
-			if (prop.type && !matchesSchemaType(prop.default, prop.type)) {
-				issues.push({
-					message: `${key} 的 default 类型与声明的 type ${JSON.stringify(prop.type)} 不一致: 实际是 ${jsonType(prop.default)}`,
-					fix: null,
-				});
-			}
+			checkDefaultType(key, prop);
 		}
 	}
 	return issues;
@@ -272,8 +284,11 @@ export function fixConfigDefaults(root) {
 	}
 	if (applied.length > 0) {
 		// 缩进按原文件探测, 避免 JSON.stringify 默认两空格把整份清单重排污染 diff。
-		const space = raw.includes("\n") ? raw.match(/\n([ \t]+)/)?.[1] ?? "\t" : undefined;
-		writeFileSync(path, JSON.stringify(manifest, null, space) + (raw.endsWith("\n") ? "\n" : ""));
+		const space = raw.includes("\n") ? (raw.match(/\n([ \t]+)/)?.[1] ?? "\t") : undefined;
+		writeFileSync(
+			path,
+			JSON.stringify(manifest, null, space) + (raw.endsWith("\n") ? "\n" : "")
+		);
 	}
 	return applied;
 }

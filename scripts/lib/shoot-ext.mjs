@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { parseArgs as parseOptions } from "node:util";
 import { chromium } from "playwright-core";
 import sharp from "sharp";
 
@@ -62,19 +63,34 @@ async function tinify(buf) {
 }
 
 /**
- * 解析命令行: node scripts/shoot.mjs [输出目录] [--readme] [场景名过滤...]
- * 输出目录默认 artifacts/shots; --readme 时把截图另存一份缩小版到 media/screenshots/ 供 README 引用.
+ * 支持 --out 指定目录。旧的带路径分隔符的位置参数仍可使用。
  */
-export function parseArgs(repo) {
-	const args = process.argv.slice(2);
-	const readme = args.includes("--readme");
-	const rest = args.filter(a => a !== "--readme");
-	const out = path.resolve(
-		rest[0] && !rest[0].startsWith("-") && rest[0].includes("/")
-			? rest.shift()
-			: path.join(repo, "artifacts/shots")
+export function parseArgs(repo, scenes, args = process.argv.slice(2)) {
+	const { values, positionals } = parseOptions({
+		args,
+		allowPositionals: true,
+		options: {
+			out: { type: "string" },
+			readme: { type: "boolean", default: false },
+			help: { type: "boolean", short: "h", default: false },
+		},
+	});
+	if (values.help) return { help: true };
+	if (values.out === "") throw new Error("--out 需要一个输出目录.");
+	const legacyOut =
+		values.out === undefined && /[/\\]/.test(positionals[0] ?? "")
+			? positionals.shift()
+			: undefined;
+	const unmatched = positionals.filter(
+		filter => !filter || !scenes.some(name => name.includes(filter))
 	);
-	return { out, readme, only: rest };
+	if (unmatched.length)
+		throw new Error(`未找到截图场景: ${unmatched.map(JSON.stringify).join(", ")}.`);
+	return {
+		out: path.resolve(values.out ?? legacyOut ?? path.join(repo, "artifacts/shots")),
+		readme: values.readme,
+		only: positionals,
+	};
 }
 
 /**
@@ -83,12 +99,13 @@ export function parseArgs(repo) {
  * @param {string} o.repo 扩展仓库根目录
  * @param {string} o.id 短标识, 用于配置目录名(IPC socket 路径不能超过 103 字节, 所以要短)
  * @param {number} o.port 默认调试端口
+ * @param {{ out: string, readme: boolean, only: string[] }} o.args 已校验的命令行参数
  * @param {(ws: string) => void} [o.setup] 在工作区目录里准备文件
  * @param {object} [o.settings] 额外的用户设置
  * @param {string[]} [o.open] 启动时打开的文件(相对工作区)
  */
 export async function launch(o) {
-	const { out, readme, only } = parseArgs(o.repo);
+	const { out, readme, only } = o.args;
 	const app = process.env.VSCODE_APP || "/Applications/Visual Studio Code.app";
 	const code = path.join(app, "Contents/MacOS/Code");
 	const port = Number(process.env.SHOOT_PORT || o.port);

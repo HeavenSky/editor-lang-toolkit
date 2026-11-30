@@ -34,22 +34,32 @@ jobs:
             has_ovsx_pat: ${{ steps.secrets.outputs.has_ovsx_pat }}
         steps:
             - uses: actions/checkout@v7
+              with:
+                  # 手动补发使用完整的标签引用. checkout 找不到该标签时会直接失败.
+                  ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/v{0}', inputs.version) || '' }}
+                  persist-credentials: false
+
+            - name: Resolve source commit
+              id: source
+              run: echo "sha=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
 
             # 不重复跑校验: 等待同一提交在 main 上的 CI 结束, 通过才发布. 标签所在提交没推到 main 时查不到 CI, 5 分钟后失败.
             - name: Wait for CI
+              timeout-minutes: 6
               env:
                   GH_TOKEN: ${{ github.token }}
+                  SOURCE_SHA: ${{ steps.source.outputs.sha }}
               run: |
                   started=$SECONDS
                   while :; do
-                    state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
+                    state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&branch=main&event=push&per_page=1" \
                       --jq '.workflow_runs[0] | if . == null then "missing" else "\(.status)/\(.conclusion // "")" end')"
                     case "$state" in
                       completed/success) echo "CI 已通过"; exit 0 ;;
                       completed/*) echo "::error::CI 未通过($state), 不发布; CI 被后续推送取消时在 Actions 页重跑它, 再重跑本工作流"; exit 1 ;;
                       missing)
                         if [ $((SECONDS - started)) -gt 300 ]; then
-                          echo "::error::提交 $GITHUB_SHA 没有 CI 运行记录, 先把它推送到 main"
+                          echo "::error::提交 $SOURCE_SHA 没有 CI 运行记录, 先把它推送到 main"
                           exit 1
                         fi ;;
                     esac
@@ -126,6 +136,7 @@ jobs:
               with:
                   name: v${{ steps.version.outputs.version }}
                   tag_name: v${{ steps.version.outputs.version }}
+                  target_commitish: ${{ steps.source.outputs.sha }}
                   body_path: RELEASE_NOTES.md
                   files: ${{ steps.version.outputs.vsix }}
 
@@ -183,18 +194,17 @@ jobs:
             - uses: actions/setup-node@v7
               with:
                   node-version-file: .nvmrc
+                  cache: npm
+
+            - name: Install the locked Open VSX CLI
+              run: npm ci --ignore-scripts
 
             - uses: actions/download-artifact@v8
               with:
                   name: ${{ needs.release.outputs.vsix_name }}
 
-            # ovsx 刻意不进 devDependencies, 因此这个 job 也不装依赖: 它只被这一步用到, 而这一步
-            # 只在配了 OVSX_PAT 时才跑. 写进 devDependencies 会让所有开发者与所有 job 都为一个
-            # 多数派生仓库根本不发布的市场付安装成本. marketplace job 不同 —— vsce 是打包环节
-            # 的既有依赖, 本来就装.
-            # 代价是 `--yes` 会在发布时现拉一个版本; 介意的仓库把它改成 `ovsx@<大版本>` 约束一下.
             - name: Publish to Open VSX
               env:
                   OVSX_PAT: ${{ secrets.OVSX_PAT }}
                   VSIX_NAME: ${{ needs.release.outputs.vsix_name }}
-              run: npx --yes ovsx publish "$VSIX_NAME"
+              run: ./node_modules/.bin/ovsx publish "$VSIX_NAME"

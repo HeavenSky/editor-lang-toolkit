@@ -18,6 +18,29 @@ export const CATALOG_SCHEMA_OLD = "https://json.schemastore.org/schema-catalog.j
 
 type JsonObject = Record<string, unknown>;
 
+const SCHEMA_MAPS = [
+	"$defs",
+	"definitions",
+	"properties",
+	"patternProperties",
+	"dependencies",
+	"dependentSchemas",
+];
+const SCHEMA_ARRAYS = ["allOf", "anyOf", "oneOf", "prefixItems"];
+const SCHEMA_VALUES = [
+	"additionalItems",
+	"additionalProperties",
+	"contains",
+	"contentSchema",
+	"else",
+	"if",
+	"not",
+	"propertyNames",
+	"then",
+	"unevaluatedItems",
+	"unevaluatedProperties",
+];
+
 function isObject(value: unknown): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -28,11 +51,19 @@ function present(node: JsonObject, key: string): boolean {
 
 /** 按 JSON Pointer 片段在文档内取值; 只处理 taplo 能解析的 `#...` 引用。 */
 function resolveLocalRef(root: JsonObject, ref: string): unknown {
+	if (ref === "#") return root;
+	let pointer: string;
+	try {
+		pointer = decodeURIComponent(ref.slice(1));
+	} catch {
+		return undefined;
+	}
+	if (!pointer.startsWith("/")) return undefined;
 	let current: unknown = root;
-	for (const raw of ref.replace(/^#\/?/, "").split("/")) {
-		if (raw === "") continue;
-		const segment = decodeURIComponent(raw).replaceAll("~1", "/").replaceAll("~0", "~");
+	for (const raw of pointer.slice(1).split("/")) {
+		const segment = raw.replaceAll("~1", "/").replaceAll("~0", "~");
 		if (!isObject(current) && !Array.isArray(current)) return undefined;
+		if (!Object.hasOwn(current, segment)) return undefined;
 		current = (current as JsonObject)[segment];
 	}
 	return current;
@@ -70,18 +101,27 @@ export function patchSchemaDocument(root: unknown): boolean {
 	const stack: unknown[] = [root];
 	while (stack.length > 0) {
 		const value = stack.pop();
-		if (typeof value !== "object" || value === null || seen.has(value)) continue;
+		if (!isObject(value) || seen.has(value)) continue;
 		seen.add(value);
-		if (Array.isArray(value)) {
-			stack.push(...value);
-			continue;
-		}
-		const node = value as JsonObject;
+		const node = value;
 		if (loopsInAllOfMerge(node, root)) {
 			node.properties = {};
 			changed = true;
 		}
-		stack.push(...Object.values(node));
+		for (const key of SCHEMA_MAPS) {
+			const map = node[key];
+			if (isObject(map)) for (const child of Object.values(map)) stack.push(child);
+		}
+		for (const key of SCHEMA_ARRAYS) {
+			const array = node[key];
+			if (Array.isArray(array)) for (const child of array) stack.push(child);
+		}
+		if (Array.isArray(node.items)) {
+			for (const child of node.items) stack.push(child);
+		} else {
+			stack.push(node.items);
+		}
+		for (const key of SCHEMA_VALUES) stack.push(node[key]);
 	}
 	return changed;
 }

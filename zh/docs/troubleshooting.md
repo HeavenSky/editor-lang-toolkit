@@ -34,7 +34,7 @@
 
 **`更新 TOML 语法失败: HTTP 404`，或冒号后是其他原因。**（英文界面：`Failed to update the TOML grammar: …`）
 原因：语法地址无法访问、返回内容不是有效的 TOML 语法，或扩展目录只读。
-解决：检查 `langToolkit.toml.grammarUpdate.url` 和网络；在此期间内置语法照常工作。参见[控制网络访问](network.md)。
+检查网络和用户设置中的 `langToolkit.toml.grammarUpdate.url`。扩展会继续使用当前语法。参见[控制网络访问](network.md)。
 
 ## ANSI 文件
 

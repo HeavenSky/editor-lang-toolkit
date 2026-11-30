@@ -13,18 +13,18 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import yauzl from "yauzl";
 import deriveAllowlist from "./lib/vsix-allowlist.mjs";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const OUT_DIR = join(ROOT, "artifacts");
 
 // execFileSync 默认不设超时, 子进程卡住会让打包永远挂着而不是失败退出 —— 在 CI 上表现为
-// job 跑到 runner 超时, 看不出卡在哪一步。vsce 要压缩整个包并访问 marketplace 元数据, 取宽值;
-// unzip 只读本地已经落盘的 vsix, 短值足够。
+// job 跑到 runner 超时, 看不出卡在哪一步。给 VSCE 留出构建和压缩的时间。
 const VSCE_TIMEOUT_MS = 10 * 60_000;
-const UNZIP_TIMEOUT_MS = 60_000;
 
 /**
  * 跑一个子进程, 失败时连同它的输出一起报出来再退出。
@@ -87,11 +87,12 @@ function listFiles(dir, prefix = "") {
 
 // ── 打包 ────────────────────────────────────────────────────
 mkdirSync(OUT_DIR, { recursive: true });
-const vsce = join(ROOT, "node_modules", ".bin", "vsce");
+const vsce = createRequire(import.meta.url).resolve("@vscode/vsce/vsce");
 
 runChild(
 	"vsce package",
 	[
+		process.execPath,
 		vsce,
 		"package",
 		"--out",
@@ -118,15 +119,26 @@ const allowed = deriveAllowlist({
 });
 
 // ── 断言包内容 ──────────────────────────────────────────────
-const listing = runChild("unzip -l", ["unzip", "-l", target], {
-	encoding: "utf8",
-	timeout: UNZIP_TIMEOUT_MS,
+const entries = await new Promise((resolve, reject) => {
+	yauzl.open(target, { lazyEntries: true }, (error, archive) => {
+		if (error) {
+			reject(error);
+			return;
+		}
+		const files = [];
+		archive.on("error", reject);
+		archive.on("end", () => resolve(files));
+		archive.on("entry", ({ fileName }) => {
+			if (fileName.startsWith("extension/") && !fileName.endsWith("/"))
+				files.push(fileName.slice("extension/".length));
+			archive.readEntry();
+		});
+		archive.readEntry();
+	});
+}).catch(error => {
+	console.error(`无法读取 VSIX 目录: ${error.message}`);
+	process.exit(1);
 });
-const entries = listing
-	.split("\n")
-	.map(line => line.trim().split(/\s+/).slice(3).join(" "))
-	.filter(name => name.startsWith("extension/"))
-	.map(name => name.slice("extension/".length));
 
 const problems = [];
 for (const name of allowed) {

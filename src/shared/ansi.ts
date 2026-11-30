@@ -12,9 +12,8 @@
  * - **状态跨行保持。** `appendLine` 之间 `_finalStyle` 不重置 —— 这正是 TextMate 语法
  *   表达不了 ANSI 的原因: 一个 `\x1b[31m` 会一直生效到下一个序列, 跨越任意多行。
  *
- * 解析器识别**所有** CSI 序列 (`ESC [ ... <letter>`), 但只有 `m` (SGR) 会改变样式;
- * 其余 (光标移动, 清行, 清屏) 一律标记为 `AttributeFlags.EscapeSequence` 后跳过, 免得
- * 进度条与 spinner 的控制字符被当成正文渲染成乱码。
+ * 完整的 CSI 和 OSC 序列标记为 `AttributeFlags.EscapeSequence`。
+ * 只有标准 SGR 会改变样式。
  */
 
 export type Color = NamedColor | RgbColor;
@@ -102,6 +101,31 @@ export interface ParserOptions {
 /** xterm 256 色色立方每个通道的六档取值 (索引 0~5), 与终端实际调色板一致而非 0~255 等分。 */
 const CUBE_STEPS = [0, 95, 135, 175, 215, 255] as const;
 
+const CSI = /([0-?]*)([ -/]*)([@-~])/y;
+
+function readControl(text: string, start: number): { end: number; sgr?: string } | undefined {
+	const introducer = text[start + 1];
+	if (introducer === "[") {
+		CSI.lastIndex = start + 2;
+		const match = CSI.exec(text);
+		if (!match) return undefined;
+		const [, parameters, intermediates, command] = match;
+		const sgr =
+			command === "m" && !intermediates && /^[0-9;:]*$/.test(parameters!)
+				? parameters
+				: undefined;
+		return { end: CSI.lastIndex, sgr };
+	}
+	if (introducer === "]") {
+		for (let index = start + 2; index < text.length; index += 1) {
+			if (text.charCodeAt(index) === 0x07) return { end: index + 1 };
+			if (text.charCodeAt(index) === 0x1b)
+				return text.charCodeAt(index + 1) === 0x5c ? { end: index + 2 } : undefined;
+		}
+	}
+	return undefined;
+}
+
 export class Parser {
 	public constructor(public options: ParserOptions = { doubleUnderline: false }) {}
 
@@ -119,47 +143,25 @@ export class Parser {
 		const spans: Span[] = [];
 
 		let textOffset = 0;
-		let index = 0;
-
-		while (index < text.length) {
-			if (text.codePointAt(index) !== 0x1b) {
-				let escOffset = text.indexOf("\x1b", index);
-				if (escOffset === -1) escOffset = text.length;
-
-				spans.push({ ...style, offset: textOffset, length: escOffset - textOffset });
-
-				textOffset = escOffset;
-				index = escOffset;
+		let index = text.indexOf("\x1b");
+		while (index !== -1) {
+			const control = readControl(text, index);
+			if (!control) {
+				index = text.indexOf("\x1b", index + 1);
 				continue;
 			}
-
-			if (index === text.length - 1) {
-				break;
-			}
-
-			if (text[index + 1] !== "[") {
-				index += 1;
-				continue;
-			}
-
-			const match = text.slice(index + 2).match(/^([0-9;:]*)([a-zA-Z])/);
-			if (!match) {
-				index += 1;
-				continue;
-			}
-
-			const argString = match[1]!,
-				commandLetter = match[2]!;
+			if (index > textOffset)
+				spans.push({ ...style, offset: textOffset, length: index - textOffset });
 
 			spans.push({
 				...style,
 				offset: index,
-				length: 2 + argString.length + 1,
+				length: control.end - index,
 				attributeFlags: style.attributeFlags | AttributeFlags.EscapeSequence,
 			});
 
-			if (commandLetter === "m") {
-				const groups = argString.split(";").filter(arg => arg !== "");
+			if (control.sgr !== undefined) {
+				const groups = control.sgr.split(";").filter(arg => arg !== "");
 				if (groups.length === 0) groups.push("0");
 
 				// 冒号分组 (ITU T.416 子参数, 如 `4:2`) 自成一个单元; 其余分号参数按原样连续交给
@@ -177,11 +179,12 @@ export class Parser {
 				this._applyCodes(pending, style);
 			}
 
-			textOffset = index + 2 + argString.length + 1;
-			index = textOffset;
+			textOffset = control.end;
+			index = text.indexOf("\x1b", textOffset);
 		}
 
-		spans.push({ ...style, offset: textOffset, length: index - textOffset });
+		if (textOffset < text.length)
+			spans.push({ ...style, offset: textOffset, length: text.length - textOffset });
 
 		return spans;
 	}

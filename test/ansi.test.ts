@@ -204,9 +204,15 @@ describe("Parser: 非 SGR 与畸形序列", () => {
 		expect(() => new Parser().appendLine(`text${ESC}`)).not.toThrow();
 	});
 
-	it("ESC 后不是 [ 时按普通字符跳过", () => {
-		const spans = textSpans(new Parser().appendLine(`a${ESC}Xb`));
-		expect(spans.map(span => span.length).reduce((a, b) => a + b, 0)).toBeGreaterThan(0);
+	it("标记完整的 CSI 和 OSC 序列, 保留可见文字", () => {
+		const text = `${ESC}[?25l${ESC}[1 q${ESC}[1~${ESC}]8;;https://example.test\x07文字${ESC}]8;;${ESC}\\${ESC}[?25h`;
+		const spans = new Parser().appendLine(text);
+		expect(
+			spans.filter(span => span.attributeFlags & AttributeFlags.EscapeSequence)
+		).toHaveLength(6);
+		expect(
+			textSpans(spans).map(span => text.slice(span.offset, span.offset + span.length))
+		).toEqual(["文字"]);
 	});
 
 	it("空行不产生正文 span", () => {

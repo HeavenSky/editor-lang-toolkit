@@ -16,7 +16,7 @@ export class LruCache<K, V> {
 	 * @param capacity  上界, 必须为正数
 	 * @param onEvict   逐出与清空时调用, 用于释放宿主资源
 	 * @param canEvict  容量逐出前询问; 返回 false 的条目 (仍在使用中) 本次跳过。全部条目都在
-	 *                  使用时缓存会暂时超过上界, 直到之后某次写入时它们不再被使用才回落。
+	 *                  使用时缓存会暂时超过上界, 释放后可用 `trim` 回落。
 	 *                  `clear` 不询问, 照常全部逐出。
 	 */
 	public constructor(
@@ -47,7 +47,7 @@ export class LruCache<K, V> {
 	}
 
 	/** 写入并在超出容量时逐出最久未使用的条目。重复写入同一个 key 会先逐出旧值。 */
-	public set(key: K, value: V): void {
+	public set(key: K, value: V, prune = true): void {
 		const previous = this._entries.get(key);
 		if (previous !== undefined) {
 			this._entries.delete(key);
@@ -55,12 +55,15 @@ export class LruCache<K, V> {
 			if (previous !== value) this.onEvict(previous, key);
 		}
 		this._entries.set(key, value);
+		if (prune) this.trim(true);
+	}
 
+	/** 批量写入或资源退出使用后, 从最久未使用的一端逐出。 */
+	public trim(keepNewest = false): void {
 		if (this._entries.size <= this.capacity) return;
-		// 从最久未使用的一端往新的一端扫; 刚写入的条目在最末, 不参与本次逐出。
-		const candidates = [...this._entries].slice(0, -1);
-		for (const [candidateKey, candidate] of candidates) {
-			if (this._entries.size <= this.capacity) break;
+		let remaining = this._entries.size - Number(keepNewest);
+		for (const [candidateKey, candidate] of this._entries) {
+			if (this._entries.size <= this.capacity || remaining-- === 0) break;
 			if (!this.canEvict(candidate, candidateKey)) continue;
 			this._entries.delete(candidateKey);
 			this.onEvict(candidate, candidateKey);

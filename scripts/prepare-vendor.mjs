@@ -4,7 +4,7 @@
  * 全部产物都从 `node_modules` 派生, 落在已被忽略的目录里 (`vendor/`, `out/`, `l10n/<来源>/`),
  * 每次构建重新生成 —— 生成物入库会与真源悄悄漂移。
  *
- * 三件事, 都是"不做就跑不起来"而不是优化:
+ * 主要构建步骤:
  *
  * 1. **拆出 taplo 的 wasm。** 上游把 25 MB 的 wasm 以 base64 内联在一个 34 MB 的 JS 里。
  *    base64 的 4/3 膨胀 gzip 压不回原始二进制的密度, 实测 9.89 MB 对 6.59 MB, 拆出来省三成。
@@ -13,6 +13,7 @@
  * 3. **修正 jsonc-parser 的入口。** 它的 `main` 指向 UMD 产物, 其 factory 用间接 require 取
  *    `./impl/format`, esbuild 无法静态解析, 打进 bundle 后运行时报 Cannot find module。
  *    同包的 `module` 字段指向等价的 ESM 产物, 改用它即可。
+ * 4. **复制 Oniguruma WASM。** 更新 TOML 语法前用它验证 TextMate 分词。
  *
  * **所有断言都是硬失败**: 上游一旦改了打包方式, 这里必须立刻炸掉, 而不是产出一个能构建
  * 但运行时才崩的 bundle。
@@ -197,10 +198,12 @@ if (patchedImports > 0) jsoncNote += ` (${patchedImports} files got explicit ext
 
 const mb = path => (statSync(path).size / 1048576).toFixed(2);
 const kb = path => (statSync(path).size / 1024).toFixed(1);
+copyFileSync(join(MODULES, "vscode-oniguruma", "release", "onig.wasm"), join(OUT_DIR, "onig.wasm"));
 console.log(
 	[
 		`prepare-vendor:`,
 		`  out/${WASM_NAME}            ${mb(join(OUT_DIR, WASM_NAME))} MB`,
+		`  out/onig.wasm             ${kb(join(OUT_DIR, "onig.wasm"))} KB`,
 		`  vendor/taplo-lsp.cjs        ${kb(join(VENDOR_DIR, "taplo-lsp.cjs"))} KB`,
 		`  l10n/yaml-language-server/  ${bundles.length} bundles`,
 		`  jsonc-parser                ${jsoncNote}`,

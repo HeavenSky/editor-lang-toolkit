@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	canTokenizeTomlGrammar,
 	etagForRequest,
 	GRAMMAR_UPDATE_INTERVAL_MS,
 	grammarDigest,
@@ -22,8 +23,24 @@ describe("isValidTomlGrammar", () => {
 
 	it("repository 可以缺省", () => {
 		expect(
-			isValidTomlGrammar(JSON.stringify({ scopeName: "source.toml", patterns: [{}] }))
+			isValidTomlGrammar(
+				JSON.stringify({ scopeName: "source.toml", patterns: [{ match: "#.*" }] })
+			)
 		).toBe(true);
+	});
+
+	it("检查嵌套规则的本地引用", () => {
+		const grammar = {
+			scopeName: "source.toml",
+			patterns: [
+				{ patterns: [{ include: "#local" }], repository: { local: { match: "#.*" } } },
+			],
+		};
+		expect(isValidTomlGrammar(JSON.stringify(grammar))).toBe(true);
+		grammar.patterns[0]!.patterns[0]!.include = "#missing";
+		expect(isValidTomlGrammar(JSON.stringify(grammar))).toBe(false);
+		grammar.patterns[0]!.patterns[0]!.include = "source.toml#local";
+		expect(isValidTomlGrammar(JSON.stringify(grammar))).toBe(false);
 	});
 
 	it("拒绝解析不了的内容", () => {
@@ -55,6 +72,23 @@ describe("isValidTomlGrammar", () => {
 		expect(isValidTomlGrammar("[]")).toBe(false);
 		expect(isValidTomlGrammar("null")).toBe(false);
 		expect(isValidTomlGrammar('"source.toml"')).toBe(false);
+	});
+});
+
+describe("canTokenizeTomlGrammar", () => {
+	const wasm = new URL("../node_modules/vscode-oniguruma/release/onig.wasm", import.meta.url);
+
+	it("随包语法能为代表性 TOML 分词", async () => {
+		const bundled = readFileSync(
+			new URL("../syntaxes/toml.tmLanguage.json", import.meta.url),
+			"utf8"
+		);
+		expect(await canTokenizeTomlGrammar(bundled, wasm)).toBe(true);
+	});
+
+	it("拒绝结构合法但无法为代表性 TOML 着色的规则", async () => {
+		expect(isValidTomlGrammar(valid)).toBe(true);
+		expect(await canTokenizeTomlGrammar(valid, wasm)).toBe(false);
 	});
 });
 
@@ -92,26 +126,34 @@ describe("shouldCheckForUpdate", () => {
 
 describe("etagForRequest", () => {
 	const written = Buffer.from(valid, "utf8");
-	const record = { etag: 'W/"abc"', sha256: grammarDigest(written) };
+	const urlDigest = grammarDigest(Buffer.from("https://example.test/toml.json"));
+	const record = { etag: 'W/"abc"', sha256: grammarDigest(written), urlDigest };
 
 	it("磁盘内容与记录时一致才带 ETag", () => {
-		expect(etagForRequest(record, grammarDigest(written))).toBe('W/"abc"');
+		expect(etagForRequest(record, grammarDigest(written), urlDigest)).toBe('W/"abc"');
 	});
 
 	it("扩展升级后文件被换回自带版本, 摘要不符时不带 ETag", () => {
 		const bundled = Buffer.from(`${valid}\n`, "utf8");
-		expect(etagForRequest(record, grammarDigest(bundled))).toBeUndefined();
+		expect(etagForRequest(record, grammarDigest(bundled), urlDigest)).toBeUndefined();
 	});
 
 	it("读不到磁盘文件时不带 ETag", () => {
-		expect(etagForRequest(record, undefined)).toBeUndefined();
+		expect(etagForRequest(record, undefined, urlDigest)).toBeUndefined();
+	});
+
+	it("更换镜像后不发送旧 ETag", () => {
+		expect(etagForRequest(record, record.sha256, "other")).toBeUndefined();
 	});
 
 	it("旧格式 (裸字符串) 或残缺记录一律不带 ETag", () => {
 		const digest = grammarDigest(written);
-		expect(etagForRequest('W/"abc"', digest)).toBeUndefined();
-		expect(etagForRequest(undefined, digest)).toBeUndefined();
-		expect(etagForRequest({ etag: "", sha256: digest }, digest)).toBeUndefined();
-		expect(etagForRequest({ etag: "x" }, digest)).toBeUndefined();
+		expect(etagForRequest('W/"abc"', digest, urlDigest)).toBeUndefined();
+		expect(etagForRequest(undefined, digest, urlDigest)).toBeUndefined();
+		expect(
+			etagForRequest({ etag: "", sha256: digest, urlDigest }, digest, urlDigest)
+		).toBeUndefined();
+		expect(etagForRequest({ etag: "x", sha256: digest }, digest, urlDigest)).toBeUndefined();
 	});
 });
+import { readFileSync } from "node:fs";

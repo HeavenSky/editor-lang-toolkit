@@ -14,6 +14,8 @@ This page lists every network request the extension can cause and how to turn ea
 
 ## How grammar downloads are checked
 
-A downloaded grammar is kept only if it parses as JSON, declares the `source.toml` scope and has grammar rules. It is written to a temporary file and then renamed into place, so a failed or partial download cannot break TOML highlighting. A failed check is retried a week later, not on every start.
+A downloaded grammar must declare the `source.toml` scope, contain valid local rule references and highlight a sample of TOML. The extension writes it to a temporary file before replacing the active grammar. It retries a failed automatic check after a week.
 
-If you point `langToolkit.toml.grammarUpdate.url` at a mirror, the same checks apply. When the extension folder is read-only, as in some managed or remote setups, the update fails and the bundled grammar stays in use.
+Set a mirror in your user settings with `langToolkit.toml.grammarUpdate.url`. If the extension folder is read-only, the current grammar stays in use.
+
+To revert a previous download, turn off automatic updates in your user settings, then run **Lang Toolkit: Restore Bundled TOML Grammar** and reload the window.

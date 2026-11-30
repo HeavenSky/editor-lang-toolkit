@@ -36,6 +36,32 @@ describe("patchTaploJson", () => {
 });
 
 describe("patchSchemaDocument", () => {
+	it("只改写子 schema 并保留字面值", () => {
+		const literal = { allOf: [{ type: "string" }] };
+		const document = {
+			$defs: { a: structuredClone(literal) },
+			prefixItems: [structuredClone(literal)],
+			items: structuredClone(literal),
+			dependentSchemas: { a: structuredClone(literal) },
+			enum: [structuredClone(literal)],
+			const: structuredClone(literal),
+			examples: [structuredClone(literal)],
+			default: structuredClone(literal),
+		};
+		expect(patchSchemaDocument(document)).toBe(true);
+		for (const schema of [
+			document.$defs.a,
+			document.prefixItems[0],
+			document.items,
+			document.dependentSchemas.a,
+		])
+			expect(schema).toHaveProperty("properties", {});
+		expect(document.enum).toEqual([literal]);
+		expect(document.const).toEqual(literal);
+		expect(document.examples).toEqual([literal]);
+		expect(document.default).toEqual(literal);
+	});
+
 	it("allOf 引用的定义没有 properties 时补空 properties", () => {
 		const schema = {
 			definitions: { Color: { enum: ["auto", "yes"], type: "string" } },

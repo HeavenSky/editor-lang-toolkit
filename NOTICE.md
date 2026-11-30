@@ -52,9 +52,10 @@ This file may be replaced at runtime by a newer copy fetched from the same upstr
 - Copyright (c) 2020 Ilia Pozdnyakov
 - Source: https://github.com/iliazeus/vscode-ansi
 
-`src/shared/ansi.ts` is a port of that project's `src/ansi.ts`. Apart from an added header comment,
-it adds support for SGR colon sub-parameters (only the `4:n` underline style is interpreted) and a
-`createTerminalParser` helper that enables double underline for SGR 21. The decoration and preview layers built on top of it (`src/features/ansi.ts`) are
+`src/shared/ansi.ts` is a port of that project's `src/ansi.ts`. It extends CSI and OSC
+recognition, supports SGR colon sub-parameters for underlines, and provides
+`createTerminalParser` for double underlining via SGR 21. The decoration and preview layers
+(`src/features/ansi.ts`) are
 original work of this project, though the virtual-document preview approach is taken from the same
 source. The ANSI test fixtures under `test/fixtures/` are copied from its `test/` directory; they
 are not part of the published package.
@@ -72,9 +73,47 @@ Bundled into `out/extension.js`.
 
 ---
 
+## vscode-textmate and vscode-oniguruma
+
+- Versions: 9.3.2 and 2.0.1
+- License: MIT
+- Copyright (c) Microsoft Corporation
+- Sources: https://github.com/microsoft/vscode-textmate and https://github.com/microsoft/vscode-oniguruma
+
+The JavaScript is bundled into `out/extension.js`. The Oniguruma WebAssembly module ships as
+`out/onig.wasm` and includes Oniguruma under the following license:
+
+```
+Copyright (c) 2002-2020  K.Kosako  <kkosako0@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+```
+
+---
+
 ## MIT License
 
-All of the above are distributed under the MIT License:
+The components listed as MIT are distributed under the MIT License:
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

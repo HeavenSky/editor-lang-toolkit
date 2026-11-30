@@ -12,6 +12,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { accessSync, globSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { TaploRpcMessage } from "../../vendor/taplo-lsp.cjs";
 import { patchTaploJson } from "../shared/taploCompat";
@@ -32,35 +33,109 @@ function findConfigFile(from: string): string | undefined {
 	return undefined;
 }
 
-/**
- * `file://` URL 转本地路径。
- *
- * 不用 `url.fileURLToPath`: taplo 传进来的可能是已经过一次编码的 URL, 而 Windows 下需要去掉
- * 前导斜杠 —— 与 taplo 自己的 VS Code 客户端保持一致的处理方式。
- */
-function urlToFilePath(url: string): string {
-	const path = decodeURIComponent(url).slice("file://".length);
-	return process.platform === "win32" && path.startsWith("/") ? path.slice(1) : path;
+const COMPAT_MAX_BYTES = 2 * 1024 * 1024;
+const SCHEMA_FETCH_TIMEOUT_MS = 20_000;
+
+export function urlToFilePath(url: string, windows = process.platform === "win32"): string {
+	return fileURLToPath(url, { windows });
+}
+
+// 旧 schema 缓存和本地 schema 也需要兼容改写。
+export async function readTaploFile(path: string): Promise<Buffer> {
+	const content = await readFile(path);
+	const patched = patchTaploJson(content.toString("utf8"));
+	return patched === undefined ? content : Buffer.from(patched, "utf8");
+}
+
+function replaceResponseBody(response: Response, body: BodyInit, patched = false): Response {
+	const headers = new Headers(response.headers);
+	if (patched) {
+		headers.delete("content-length");
+		headers.delete("content-encoding");
+	}
+	const replacement = new Response(body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+	// wasm 侧用 URL 缓存响应, 新建的 Response 没有原网络响应的元数据。
+	return Object.defineProperties(replacement, {
+		url: { value: response.url },
+		redirected: { value: response.redirected },
+		type: { value: response.type },
+	});
+}
+
+function replayBody(
+	chunks: Uint8Array<ArrayBuffer>[],
+	reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+	let index = 0;
+	return new ReadableStream({
+		async pull(controller) {
+			if (index < chunks.length) {
+				controller.enqueue(chunks[index++]!);
+				if (index === chunks.length) chunks.length = 0;
+				return;
+			}
+			try {
+				const next = await reader.read();
+				if (next.done) {
+					reader.releaseLock();
+					controller.close();
+				} else {
+					controller.enqueue(next.value);
+				}
+			} catch (error) {
+				reader.releaseLock();
+				throw error;
+			}
+		},
+		async cancel(reason) {
+			chunks.length = 0;
+			try {
+				await reader.cancel(reason);
+			} finally {
+				reader.releaseLock();
+			}
+		},
+	});
 }
 
 /** 网络响应进入 wasm 前按 `patchTaploJson` 改写, 原因见 `shared/taploCompat`。 */
-function withTaploCompat(base: typeof fetch): typeof fetch {
+export function withTaploCompat(base: typeof fetch): typeof fetch {
 	return async (input, init) => {
-		const response = await base(input, init);
-		if (!response.ok) return response;
-		const body = patchTaploJson(await response.clone().text());
-		if (body === undefined) return response;
-		const headers = new Headers(response.headers);
-		headers.delete("content-length");
-		headers.delete("content-encoding");
-		const patched = new Response(body, {
-			status: response.status,
-			statusText: response.statusText,
-			headers,
-		});
-		// wasm 侧会读 `response.url` 并按 URL 解析, 新建的 Response 该字段为空。
-		Object.defineProperty(patched, "url", { value: response.url });
-		return patched;
+		const caller =
+			init?.signal === undefined && input instanceof Request ? input.signal : init?.signal;
+		const timeout = AbortSignal.timeout(SCHEMA_FETCH_TIMEOUT_MS);
+		const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
+		const response = await base(input, { ...init, signal });
+		if (!response.ok || !response.body) return response;
+		if (Number(response.headers.get("content-length")) > COMPAT_MAX_BYTES) return response;
+
+		const reader = response.body.getReader();
+		const chunks: Uint8Array<ArrayBuffer>[] = [];
+		let bytes = 0;
+		try {
+			while (true) {
+				const next = await reader.read();
+				if (next.done) break;
+				chunks.push(next.value);
+				bytes += next.value.byteLength;
+				// 没有可靠长度的响应也只读取到上限附近, 超限时归还已读前缀并继续流式读取。
+				if (bytes > COMPAT_MAX_BYTES)
+					return replaceResponseBody(response, replayBody(chunks, reader));
+			}
+		} catch (error) {
+			reader.releaseLock();
+			throw error;
+		}
+		reader.releaseLock();
+		const original = Buffer.concat(chunks, bytes);
+		const patched = patchTaploJson(original.toString("utf8"));
+		return patched === undefined
+			? replaceResponseBody(response, original)
+			: replaceResponseBody(response, patched, true);
 	};
 }
 
@@ -79,12 +154,7 @@ export async function run(): Promise<void> {
 		glob: (pattern: string) => globSync(pattern),
 		isAbsolute,
 		now: () => new Date(),
-		// schema 缓存与本地 schema 文件也要改写, 否则旧缓存照样触发补全栈溢出。
-		readFile: async (path: string) => {
-			const content = await readFile(path);
-			const patched = patchTaploJson(content.toString("utf8"));
-			return patched === undefined ? content : Buffer.from(patched, "utf8");
-		},
+		readFile: readTaploFile,
 		writeFile: (path: string, content: Uint8Array) => writeFile(path, content),
 		stderr: process.stderr,
 		stdErrAtty: () => process.stderr.isTTY === true,

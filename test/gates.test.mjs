@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
-import { checkConfigDefaults } from "../scripts/lib/check-manifest.mjs";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { checkConfigDefaults, fixConfigDefaults } from "../scripts/lib/check-manifest.mjs";
 import deriveAllowlist from "../scripts/lib/vsix-allowlist.mjs";
 
 /**
@@ -157,18 +157,19 @@ describe("deriveAllowlist", () => {
  * 配置默认值自洽检查的样本。写进临时目录而不是读本仓库自己的 package.json:
  * 应失败样例必须能独立构造, 不能靠改本仓库清单来测。
  */
-const tempRoot = properties => {
-	const root = mkdtempSync(join(tmpdir(), "editor-lang-toolkit-gates-"));
-	writeFileSync(
-		join(root, "package.json"),
-		JSON.stringify({ contributes: { configuration: { properties } } })
-	);
+const tempRoot = configuration => {
+	const cache = fileURLToPath(new URL("../.ai-ctx/cache/gate-tests/", import.meta.url));
+	mkdirSync(cache, { recursive: true });
+	const root = mkdtempSync(join(cache, "config-"));
+	onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ contributes: { configuration } }));
 	return root;
 };
+const tempProperties = properties => tempRoot({ properties });
 
 describe("checkConfigDefaults", () => {
 	it("完整对齐的 object 配置通过", () => {
-		const root = tempRoot({
+		const root = tempProperties({
 			"ext.object": {
 				type: "object",
 				default: { alpha: true, beta: "x" },
@@ -187,7 +188,7 @@ describe("checkConfigDefaults", () => {
 	});
 
 	it("检出缺 default, 缺 additionalProperties 与父子 default 不一致", () => {
-		const root = tempRoot({
+		const root = tempProperties({
 			"ext.missing": { type: "boolean" },
 			"ext.object": {
 				type: "object",
@@ -212,7 +213,7 @@ describe("checkConfigDefaults", () => {
 	});
 
 	it("全量 defaultSnippets 与 default 不一致时报错, 部分覆盖的 snippet 不报", () => {
-		const root = tempRoot({
+		const root = tempProperties({
 			"ext.object": {
 				type: "object",
 				default: { alpha: true, beta: "x" },
@@ -230,19 +231,33 @@ describe("checkConfigDefaults", () => {
 	});
 
 	it("多份 configuration (数组形态) 都被检查", () => {
-		// 数组形态不经过 tempRoot: 它会把入参包进 properties, 只适配单份 configuration。
-		const root = mkdtempSync(join(tmpdir(), "editor-lang-toolkit-gates-"));
-		writeFileSync(
-			join(root, "package.json"),
-			JSON.stringify({
-				contributes: {
-					configuration: [
-						{ properties: { "ext.a": { type: "boolean", default: true } } },
-						{ properties: { "ext.b": { type: "string" } } },
-					],
-				},
-			})
-		);
+		const root = tempRoot([
+			{ properties: { "ext.a": { type: "boolean", default: true } } },
+			{ properties: { "ext.b": { type: "string" } } },
+		]);
 		expect(checkConfigDefaults(root)).toEqual(["ext.b 缺少 default"]);
 	});
+
+	it.each([[null], [[]], ["true"]])(
+		"拒绝无效 additionalProperties 和类型错误的子默认值 (%j)",
+		additionalProperties => {
+			const root = tempProperties({
+				"ext.object": {
+					type: "object",
+					default: { flag: "true", other: "false" },
+					additionalProperties,
+					properties: {
+						flag: { type: "boolean", default: "true" },
+						other: { type: "boolean", default: false },
+					},
+				},
+			});
+			expect(checkConfigDefaults(root)).toEqual([
+				"ext.object 的 additionalProperties 必须是布尔值或 schema 对象",
+				'ext.object.properties.flag 的 default 类型与声明的 type "boolean" 不一致: 实际是 string',
+				"ext.object 的 nested default 与父 default 不一致: other",
+			]);
+			expect(fixConfigDefaults(root)).toEqual([]);
+		}
+	);
 });

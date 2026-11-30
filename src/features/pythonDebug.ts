@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 
@@ -21,7 +20,7 @@ export const PYTHON_DEBUG_TYPE = "uvpy";
 export function registerPythonDebug(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		vscode.debug.registerDebugConfigurationProvider(PYTHON_DEBUG_TYPE, {
-			resolveDebugConfiguration(folder, config) {
+			resolveDebugConfiguration(_folder, config) {
 				// 没有 launch.json 时按 F5: 配置是空的, 直接调试当前 Python 文件。
 				if (!config.type && !config.request && !config.name) {
 					const editor = vscode.window.activeTextEditor;
@@ -36,6 +35,11 @@ export function registerPythonDebug(context: vscode.ExtensionContext): void {
 				if (config.request === "launch") {
 					// debugpy 自己的默认是 internalConsole, 那里不能交互输入; 对齐多数人的预期改成终端。
 					config.console ??= "integratedTerminal";
+				}
+				return config;
+			},
+			resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+				if (config.request === "launch") {
 					config.cwd ??=
 						folder?.uri.fsPath ??
 						(config.program ? dirname(config.program) : undefined);
@@ -51,7 +55,6 @@ export function registerPythonDebug(context: vscode.ExtensionContext): void {
 					path: process.env.PATH,
 					home: homedir(),
 					platform: process.platform,
-					exists: existsSync,
 				});
 				if (!uv) {
 					// 抛出的错误由宿主弹窗展示; 不抛的话用户只会看到 `spawn uv ENOENT`。

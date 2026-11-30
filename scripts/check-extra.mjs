@@ -67,6 +67,7 @@ export default function checks(root) {
 			const problems = [];
 			const required = [
 				["out/taplo.wasm", "npm run prepare:vendor 未执行或失败"],
+				["out/onig.wasm", "npm run prepare:vendor 未执行或失败"],
 				["vendor/taplo-lsp.cjs", "npm run prepare:vendor 未执行或失败"],
 				[
 					"l10n/yaml-language-server/bundle.l10n.json",

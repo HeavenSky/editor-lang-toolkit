@@ -38,6 +38,7 @@
 	"files": [
 		"out/extension.js",
 		"out/taplo.wasm",
+		"out/onig.wasm",
 		"l10n",
 		"syntaxes/toml.tmLanguage.json",
 		"language-configuration-toml.json",
@@ -69,19 +70,23 @@
 	"dependencies": {
 		"@taplo/lsp": "^0.8.0",
 		"vscode-languageclient": "^10.1.0",
+		"vscode-oniguruma": "2.0.1",
+		"vscode-textmate": "9.3.2",
 		"yaml-language-server": "^1.24.0"
 	},
 	"devDependencies": {
 		"@types/node": "^26.6.5",
 		"@vscode/vsce": "^4.0.0",
 		"esbuild": "^0.28.2",
+		"ovsx": "1.4.0",
 		"oxfmt": "^0.74.0",
 		"oxlint": "^1.89.0",
 		"playwright-core": "^1.64.0",
 		"sharp": "^0.35.5",
 		"typescript": "^7.0.2",
 		"vitest": "^5.0.3",
-		"vscode-types": "npm:@types/vscode@^1.140.0"
+		"vscode-types": "npm:@types/vscode@^1.140.0",
+		"yauzl": "3.4.0"
 	},
 	"l10n": "./l10n",
 	"contributes": {
@@ -272,6 +277,11 @@
 				"category": "%category%"
 			},
 			{
+				"command": "langToolkit.restoreTomlGrammar",
+				"title": "%command.restoreTomlGrammar%",
+				"category": "%category%"
+			},
+			{
 				"command": "langToolkit.ansi.showPreview",
 				"title": "%command.ansiPreview%",
 				"category": "%category%"
@@ -297,11 +307,13 @@
 				},
 				"langToolkit.toml.grammarUpdate.enabled": {
 					"type": "boolean",
+					"scope": "machine",
 					"default": true,
 					"markdownDescription": "%config.tomlGrammarUpdateEnabled%"
 				},
 				"langToolkit.toml.grammarUpdate.url": {
 					"type": "string",
+					"scope": "machine",
 					"default": "https://raw.githubusercontent.com/tamasfe/taplo/master/editors/vscode/toml.tmLanguage.json",
 					"markdownDescription": "%config.tomlGrammarUpdateUrl%"
 				},

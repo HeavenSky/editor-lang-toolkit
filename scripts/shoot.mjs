@@ -1,16 +1,53 @@
-// 功能截图: 在独立的 VS Code 实例里演示各功能并截图, 启动与截图的公共部分见 scripts/lib/shoot-ext.mjs.
-// 用法: node scripts/shoot.mjs [输出目录, 默认 artifacts/shots] [--readme] [场景名过滤...]
+// 在独立的 VS Code 实例里演示功能并输出截图.
+//
+// Usage:
+//   node scripts/shoot.mjs [--out <目录>] [--readme] [场景名过滤...]
+//   node scripts/shoot.mjs -h
+//
+// 选项:
+//   --out <目录>     输出目录, 默认为 artifacts/shots.
+//   --readme         同时生成供 README 引用的缩小版.
+//
+// 场景:
 //   yaml-validation   YAML: 按 JSON Schema 校验, 悬停显示错误与字段说明
 //   yaml-completion   YAML: 按 Schema 补全字段
 //   toml-validation   TOML: 语法高亮与按 JSON Schema 校验, 悬停显示错误
 //   ansi-preview      ANSI: 原文按终端颜色着色, 旁边是去掉转义序列的预览
-// 演示用的 Schema 都在工作区本地, 并关闭 SchemaStore 与 TOML 语法更新, 截图过程不访问网络.
+//
+// Examples:
+//   node scripts/shoot.mjs --out screenshots ansi-preview
+
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launch, gitInit } from "./lib/shoot-ext.mjs";
+import { launch, gitInit, parseArgs } from "./lib/shoot-ext.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SCENES = {
+	yamlValidation: "yaml-validation",
+	yamlCompletion: "yaml-completion",
+	tomlValidation: "toml-validation",
+	ansiPreview: "ansi-preview",
+};
+
+let args;
+try {
+	args = parseArgs(REPO, Object.values(SCENES));
+} catch (error) {
+	console.error(error.message);
+	process.exit(1);
+}
+if (args.help) {
+	const lines = fs.readFileSync(fs.realpathSync(process.argv[1]), "utf8").split(/\r?\n/);
+	const end = lines.findIndex(line => !line.startsWith("//"));
+	console.log(
+		lines
+			.slice(0, end)
+			.map(line => line.replace(/^\/\/ ?/, ""))
+			.join("\n")
+	);
+	process.exit(0);
+}
 
 const SCHEMA = {
 	$schema: "http://json-schema.org/draft-07/schema#",
@@ -133,6 +170,7 @@ const h = await launch({
 	repo: REPO,
 	id: "elt",
 	port: 9335,
+	args,
 	setup(ws) {
 		fs.writeFileSync(
 			path.join(ws, "service.schema.json"),
@@ -155,43 +193,43 @@ const { page } = h;
 const editor = page.locator("#workbench\\.parts\\.editor");
 
 try {
-	if (h.want("yaml-validation")) {
+	if (h.want(SCENES.yamlValidation)) {
 		await h.openFile("service.yaml");
 		await h.sleep(4000);
 		// 光标停在 replicas 的取值上, 用键盘打开悬停, 显示类型错误与字段说明
 		await h.goto(4, 12);
 		await h.command("Show or Focus Hover", 1500);
-		await h.shot("yaml-validation", { clip: editor, pad: 0, maxHeight: 440 });
+		await h.shot(SCENES.yamlValidation, { clip: editor, pad: 0, maxHeight: 440 });
 		await h.reset();
 	}
 
-	if (h.want("yaml-completion")) {
+	if (h.want(SCENES.yamlCompletion)) {
 		await h.openFile("search.yaml");
 		await h.sleep(3000);
 		await h.goto(6, 1);
 		await h.press("Control+Space", 1500);
 		// 再按一次展开右侧的字段说明
 		await h.press("Control+Space", 1000);
-		await h.shot("yaml-completion", { clip: editor, pad: 0, maxHeight: 310 });
+		await h.shot(SCENES.yamlCompletion, { clip: editor, pad: 0, maxHeight: 310 });
 		await h.reset();
 	}
 
-	if (h.want("toml-validation")) {
+	if (h.want(SCENES.tomlValidation)) {
 		await h.openFile("service.toml");
 		await h.sleep(5000);
 		// 悬停在 [healthCheck] 上, 显示多出的字段 retries; 弹层出现在上方, 不遮挡开头的 #:schema 与 replicas 的报错
 		await h.goto(12, 3);
 		await h.command("Show or Focus Hover", 1500);
-		await h.shot("toml-validation", { clip: editor, pad: 0, maxHeight: 440 });
+		await h.shot(SCENES.tomlValidation, { clip: editor, pad: 0, maxHeight: 440 });
 		await h.reset();
 	}
 
-	if (h.want("ansi-preview")) {
+	if (h.want(SCENES.ansiPreview)) {
 		await h.openFile("build.ans");
 		await h.sleep(1500);
 		await h.command("Lang Toolkit: Open ANSI Preview to the Side", 2000);
 		await h.goto(1, 1);
-		await h.shot("ansi-preview", { clip: editor, pad: 0, maxHeight: 420 });
+		await h.shot(SCENES.ansiPreview, { clip: editor, pad: 0, maxHeight: 420 });
 		await h.reset();
 	}
 } finally {

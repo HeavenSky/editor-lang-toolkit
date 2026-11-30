@@ -76,6 +76,22 @@ describe("LruCache", () => {
 });
 
 describe("LruCache: canEvict", () => {
+	it("批量写入仅扫描一次, 释放后可立即回落", () => {
+		const pinned = new Set<number>();
+		const canEvict = vi.fn(value => !pinned.has(value));
+		const cache = new LruCache<number, number>(2, undefined, canEvict);
+		for (let value = 0; value < 10; value += 1) {
+			pinned.add(value);
+			cache.set(value, value, false);
+		}
+		expect(canEvict).not.toHaveBeenCalled();
+		cache.trim();
+		expect(canEvict).toHaveBeenCalledTimes(10);
+		pinned.clear();
+		cache.trim();
+		expect(cache.size).toBe(2);
+	});
+
 	it("逐出时跳过仍在使用的条目, 改逐出下一个可逐出的", () => {
 		const evicted: string[] = [];
 		const pinned = new Set(["a"]);

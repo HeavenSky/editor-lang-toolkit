@@ -21,7 +21,7 @@ import { buildTextDecoration } from "../shared/textDecoration";
  */
 
 /**
- * 装饰类型缓存的上界。超过后按最久未使用逐出并 dispose, 但跳过本轮或任一可见编辑器仍在用的
+ * 装饰类型缓存的上界。超过后按最久未使用逐出并 dispose, 但跳过可见编辑器仍在用的
  * 类型 —— 否则单个文档的样式组合一多, 刚打上的颜色就会被自己逐出而静默消失。因此这是软上界:
  * 可见内容确实需要更多组合时缓存会暂时超出, 不再可见后回落。
  */
@@ -132,14 +132,10 @@ class AnsiDecorator implements vscode.Disposable {
 		Set<vscode.TextEditorDecorationType>
 	>();
 
-	/** 正在进行的这一轮 apply 已用到的类型; 它们还没写进 `_applied`, 需要单独防止被逐出。 */
-	private _inProgress: Set<vscode.TextEditorDecorationType> | undefined;
-
 	/** 已 dispose 的类型; 不可见编辑器的 `_applied` 里可能还留着, 清理时跳过。 */
 	private readonly _disposed = new WeakSet<vscode.TextEditorDecorationType>();
 
 	private _isInUse(type: vscode.TextEditorDecorationType): boolean {
-		if (this._inProgress?.has(type)) return true;
 		return vscode.window.visibleTextEditors.some(
 			editor => this._applied.get(editor)?.has(type) === true
 		);
@@ -154,51 +150,45 @@ class AnsiDecorator implements vscode.Disposable {
 		const cached = this._types.get(key);
 		if (cached) return cached;
 		const created = buildDecorationType(style);
-		this._types.set(key, created);
+		this._types.set(key, created, false);
 		return created;
 	}
 
-	/**
-	 * 解析文档并把装饰打上去。
-	 *
-	 * `stripEscapes` 用于预览: 预览文本里转义序列已经被删掉, 所以每个 span 的列号要减去本行
-	 * 累计的转义长度 —— 同一个解析器同时服务两种视图, 差别只在这一个偏移量上。
-	 */
-	public apply(
-		editor: vscode.TextEditor,
-		source: vscode.TextDocument,
-		stripEscapes: boolean
-	): void {
+	public trim(): void {
+		if (vscode.window.visibleTextEditors.some(isAnsiEditor)) this._types.trim();
+		else this._types.clear();
+	}
+
+	public apply(editor: vscode.TextEditor, snapshot?: PreviewSnapshot): void {
 		const parser = ansi.createTerminalParser();
-		const ranges = new Map<string, vscode.Range[]>();
-		const styles = new Map<string, ansi.Style>();
+		const styles = new Map<string, { style: ansi.Style; ranges: vscode.Range[] }>();
 		const escapes: vscode.Range[] = [];
 
-		for (let lineNumber = 0; lineNumber < source.lineCount; lineNumber += 1) {
-			let strippedSoFar = 0;
+		let nextLine = 0;
+		for (const range of editor.visibleRanges) {
+			const end = Math.min(range.end.line, editor.document.lineCount - 1);
+			if (!snapshot) {
+				// 状态跨行, 先读到视口起点, 只给可见行创建装饰。
+				for (; nextLine < range.start.line; nextLine += 1)
+					parser.appendLine(editor.document.lineAt(nextLine).text);
+			}
+			for (nextLine = Math.max(nextLine, range.start.line); nextLine <= end; nextLine += 1) {
+				const spans =
+					snapshot?.spans[nextLine] ??
+					parser.appendLine(editor.document.lineAt(nextLine).text);
+				for (const span of spans) {
+					const { offset, length, ...style } = span;
 
-			for (const span of parser.appendLine(source.lineAt(lineNumber).text)) {
-				const { offset, length, ...style } = span;
-
-				if (style.attributeFlags & ansi.AttributeFlags.EscapeSequence) {
-					if (stripEscapes) {
-						strippedSoFar += length;
-					} else {
-						escapes.push(
-							new vscode.Range(lineNumber, offset, lineNumber, offset + length)
-						);
+					if (style.attributeFlags & ansi.AttributeFlags.EscapeSequence) {
+						escapes.push(new vscode.Range(nextLine, offset, nextLine, offset + length));
+						continue;
 					}
-					continue;
+					const key = JSON.stringify(style);
+					if (!styles.has(key)) styles.set(key, { style, ranges: [] });
+					styles
+						.get(key)!
+						.ranges.push(new vscode.Range(nextLine, offset, nextLine, offset + length));
 				}
-
-				if (length === 0) continue;
-
-				const start = offset - strippedSoFar;
-				const key = JSON.stringify(style);
-				if (!styles.has(key)) styles.set(key, style);
-				const bucket = ranges.get(key) ?? [];
-				if (bucket.length === 0) ranges.set(key, bucket);
-				bucket.push(new vscode.Range(lineNumber, start, lineNumber, start + length));
 			}
 		}
 
@@ -206,15 +196,10 @@ class AnsiDecorator implements vscode.Disposable {
 		const previous = this._applied.get(editor);
 		const current = new Set<vscode.TextEditorDecorationType>();
 
-		this._inProgress = current;
-		try {
-			for (const [key, value] of ranges) {
-				const type = this._typeFor(key, styles.get(key) as ansi.Style);
-				current.add(type);
-				editor.setDecorations(type, value);
-			}
-		} finally {
-			this._inProgress = undefined;
+		for (const [key, { style, ranges }] of styles) {
+			const type = this._typeFor(key, style);
+			current.add(type);
+			editor.setDecorations(type, ranges);
 		}
 		editor.setDecorations(this._escapeType, escapes);
 		current.add(this._escapeType);
@@ -238,6 +223,34 @@ class AnsiDecorator implements vscode.Disposable {
 	}
 }
 
+interface PreviewSnapshot {
+	text: string;
+	spans: ansi.Span[][];
+}
+
+function snapshotPreview(document: vscode.TextDocument): PreviewSnapshot {
+	const parser = ansi.createTerminalParser();
+	const lines: string[] = [];
+	const spans: ansi.Span[][] = [];
+	for (let line = 0; line < document.lineCount; line += 1) {
+		const text = document.lineAt(line).text;
+		const kept: string[] = [];
+		const styled: ansi.Span[] = [];
+		let stripped = 0;
+		for (const span of parser.appendLine(text)) {
+			if (span.attributeFlags & ansi.AttributeFlags.EscapeSequence) {
+				stripped += span.length;
+			} else {
+				kept.push(text.slice(span.offset, span.offset + span.length));
+				styled.push({ ...span, offset: span.offset - stripped });
+			}
+		}
+		lines.push(kept.join(""));
+		spans.push(styled);
+	}
+	return { text: lines.join("\n"), spans };
+}
+
 /**
  * 预览: 剥掉转义序列后的纯文本, 以虚拟文档呈现。
  *
@@ -248,21 +261,26 @@ class AnsiPreviewProvider implements vscode.TextDocumentContentProvider {
 	private readonly _onDidChange = new vscode.EventEmitter<vscode.Uri>();
 	public readonly onDidChange = this._onDidChange.event;
 
-	private readonly _watched = new Set<string>();
+	private readonly _watched = new Map<string, Map<string, vscode.Uri>>();
+	private readonly _snapshots = new Map<string, PreviewSnapshot>();
 
 	/** 每个源文档独立合并更新, 窗口内后续变更不推迟已排定的通知。 */
 	private readonly _pendingNotifications = new Map<string, ReturnType<typeof setTimeout>>();
 
+	public constructor(private readonly _redraw: (uri: vscode.Uri) => void) {}
+
 	public static toPreviewUri(source: vscode.Uri): vscode.Uri {
 		const name = source.path.split("/").pop() ?? "preview";
-		return vscode.Uri.parse(
-			`${PREVIEW_SCHEME}://preview/${encodeURIComponent(`Preview: ${name}`)}?${encodeURIComponent(source.toString())}`,
-			true
-		);
+		return vscode.Uri.from({
+			scheme: PREVIEW_SCHEME,
+			authority: "preview",
+			path: `/Preview: ${name}`,
+			query: source.toString(),
+		});
 	}
 
 	public static toSourceUri(preview: vscode.Uri): vscode.Uri {
-		return vscode.Uri.parse(decodeURIComponent(preview.query), true);
+		return vscode.Uri.parse(preview.query, true);
 	}
 
 	public notifySourceChanged(source: vscode.Uri): void {
@@ -270,34 +288,53 @@ class AnsiPreviewProvider implements vscode.TextDocumentContentProvider {
 		if (!this._watched.has(key) || this._pendingNotifications.has(key)) return;
 		const timer = setTimeout(() => {
 			this._pendingNotifications.delete(key);
-			this._onDidChange.fire(AnsiPreviewProvider.toPreviewUri(source));
+			for (const uri of this._watched.get(key)?.values() ?? []) this._onDidChange.fire(uri);
 		}, PREVIEW_UPDATE_INTERVAL_MS);
 		this._pendingNotifications.set(key, timer);
 	}
 
-	public async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+	public async provideTextDocumentContent(
+		uri: vscode.Uri,
+		token: vscode.CancellationToken
+	): Promise<string> {
 		const source = AnsiPreviewProvider.toSourceUri(uri);
-		this._watched.add(source.toString());
-
+		const key = uri.toString();
+		const wasOpen = this._snapshots.has(key);
 		const document = await vscode.workspace.openTextDocument(source);
-		const parser = ansi.createTerminalParser();
-		const lines: string[] = [];
-
-		for (let lineNumber = 0; lineNumber < document.lineCount; lineNumber += 1) {
-			const text = document.lineAt(lineNumber).text;
-			const kept = parser
-				.appendLine(text)
-				.filter(span => !(span.attributeFlags & ansi.AttributeFlags.EscapeSequence))
-				.map(span => text.substr(span.offset, span.length));
-			lines.push(kept.join(""));
+		const snapshot = snapshotPreview(document);
+		if (!token.isCancellationRequested && (!wasOpen || this._snapshots.has(key))) {
+			const sourceKey = source.toString();
+			let documents = this._watched.get(sourceKey);
+			if (!documents) this._watched.set(sourceKey, (documents = new Map()));
+			documents.set(key, uri);
+			this._snapshots.set(key, snapshot);
+			this._redraw(uri);
 		}
+		return snapshot.text;
+	}
 
-		return lines.join("\n");
+	public snapshot(uri: vscode.Uri): PreviewSnapshot | undefined {
+		return this._snapshots.get(uri.toString());
+	}
+
+	public close(uri: vscode.Uri): void {
+		const key = uri.toString();
+		if (!this._snapshots.delete(key)) return;
+		const sourceKey = AnsiPreviewProvider.toSourceUri(uri).toString();
+		const documents = this._watched.get(sourceKey);
+		documents?.delete(key);
+		if (documents?.size !== 0) return;
+		this._watched.delete(sourceKey);
+		const timer = this._pendingNotifications.get(sourceKey);
+		if (timer !== undefined) clearTimeout(timer);
+		this._pendingNotifications.delete(sourceKey);
 	}
 
 	public dispose(): void {
 		for (const timer of this._pendingNotifications.values()) clearTimeout(timer);
 		this._pendingNotifications.clear();
+		this._watched.clear();
+		this._snapshots.clear();
 		this._onDidChange.dispose();
 	}
 }
@@ -309,17 +346,13 @@ function isAnsiEditor(editor: vscode.TextEditor): boolean {
 	);
 }
 
-/**
- * 只有 ANSI 文档本身 (或预览文档) 的变化才需要重新解析: 日志没动时, 旁边打开的 TypeScript
- * 等无关文档的每次编辑都不该触发对可见 ANSI 文档的全量重扫。
- */
-function isAnsiDocument(document: vscode.TextDocument): boolean {
-	return document.languageId === ANSI_LANGUAGE_ID || document.uri.scheme === PREVIEW_SCHEME;
-}
-
 export function registerAnsi(context: vscode.ExtensionContext): void {
 	const decorator = new AnsiDecorator();
-	const preview = new AnsiPreviewProvider();
+	const preview = new AnsiPreviewProvider(uri => redrawDocument(uri));
+	const displayed = new WeakMap<
+		vscode.TextDocument,
+		{ version: number; snapshot: PreviewSnapshot }
+	>();
 	context.subscriptions.push(decorator, preview);
 
 	context.subscriptions.push(
@@ -333,35 +366,70 @@ export function registerAnsi(context: vscode.ExtensionContext): void {
 		}
 		try {
 			if (editor.document.uri.scheme === PREVIEW_SCHEME) {
-				// 预览的装饰要按**源文档**解析: 预览文本里转义序列已经没了, 再解析一遍只会得到纯文本。
-				void vscode.workspace
-					.openTextDocument(AnsiPreviewProvider.toSourceUri(editor.document.uri))
-					.then(
-						source => decorator.apply(editor, source, true),
-						(error: unknown) =>
-							getOutput().warn(`ANSI preview failed: ${String(error)}`)
-					);
+				const document = editor.document;
+				const next = preview.snapshot(document.uri);
+				if (!next) return;
+				const previous = displayed.get(document);
+				if (previous?.snapshot === next && previous.version === document.version) {
+					decorator.apply(editor, next);
+					return;
+				}
+				// provider 返回新内容后宿主才更新虚拟文档; 颜色单独变化时宿主不会发文本变更。
+				if (document.getText().replaceAll("\r\n", "\n") === next.text) {
+					displayed.set(document, { version: document.version, snapshot: next });
+					decorator.apply(editor, next);
+				} else if (previous?.version === document.version) {
+					decorator.apply(editor, previous.snapshot);
+				} else {
+					decorator.clear(editor);
+				}
 			} else {
-				decorator.apply(editor, editor.document, false);
+				decorator.apply(editor);
 			}
 		} catch (error) {
 			getOutput().warn(`ANSI decoration failed: ${String(error)}`);
 		}
 	};
 
-	const redrawAll = (): void => vscode.window.visibleTextEditors.forEach(redraw);
-	const redrawSoon = debounce(redrawAll, REDRAW_DEBOUNCE_MS);
+	const redrawWhere = (includes: (editor: vscode.TextEditor) => boolean): void => {
+		for (const editor of vscode.window.visibleTextEditors) if (includes(editor)) redraw(editor);
+		decorator.trim();
+	};
+	const redrawDocument = (uri: vscode.Uri): void => {
+		const key = uri.toString();
+		redrawWhere(editor => editor.document.uri.toString() === key);
+	};
+	const redrawAll = (): void => redrawWhere(() => true);
+	const redrawSoon = debounce(
+		() =>
+			redrawWhere(
+				editor =>
+					editor.document.languageId === ANSI_LANGUAGE_ID &&
+					editor.document.uri.scheme !== PREVIEW_SCHEME
+			),
+		REDRAW_DEBOUNCE_MS
+	);
 	context.subscriptions.push({ dispose: () => redrawSoon.cancel() });
 
 	context.subscriptions.push(
 		vscode.window.onDidChangeVisibleTextEditors(redrawAll),
+		vscode.window.onDidChangeTextEditorVisibleRanges(event => {
+			redraw(event.textEditor);
+			decorator.trim();
+		}),
 		vscode.workspace.onDidChangeTextDocument(event => {
 			preview.notifySourceChanged(event.document.uri);
-			if (!isAnsiDocument(event.document)) return;
-			redrawSoon();
+			if (event.document.uri.scheme === PREVIEW_SCHEME) redrawDocument(event.document.uri);
+			else if (event.document.languageId === ANSI_LANGUAGE_ID) redrawSoon();
 		}),
 		vscode.workspace.onDidOpenTextDocument(document => {
-			if (isAnsiDocument(document)) redrawAll();
+			redrawDocument(document.uri);
+		}),
+		vscode.workspace.onDidCloseTextDocument(document => {
+			if (document.uri.scheme === PREVIEW_SCHEME) {
+				preview.close(document.uri);
+				displayed.delete(document);
+			}
 		})
 	);
 

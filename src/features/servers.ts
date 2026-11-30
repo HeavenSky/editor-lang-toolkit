@@ -43,7 +43,7 @@ const watchers = new Map<string, vscode.FileSystemWatcher>();
  */
 let lifecycle: Promise<void> = Promise.resolve();
 
-function enqueueLifecycle(task: () => Promise<void>): Promise<void> {
+function enqueueLifecycle<T>(task: () => Promise<T>): Promise<T> {
 	const run = lifecycle.then(task, task);
 	// 生命周期链条永不 reject: task 内部已逐项兜底, 这里再落地一次防串联断裂。
 	lifecycle = run.then(
@@ -243,11 +243,16 @@ const FACTORIES: Record<
  * 单个服务器起不来只影响它自己: 语法高亮由清单的 `contributes.grammars` 与内置的 YAML 语法
  * 声明式提供, 与语言服务器无关, 因此最坏情况是退回到"只有高亮", 而不是整个扩展失效。
  */
-export function startServers(context: vscode.ExtensionContext): Promise<void> {
-	return enqueueLifecycle(() => startServersNow(context));
+export async function startServers(context: vscode.ExtensionContext): Promise<void> {
+	await enqueueLifecycle(() => startServersNow(context));
 }
 
-async function startServersNow(context: vscode.ExtensionContext): Promise<void> {
+interface ServerStartResult {
+	id: string;
+	started: boolean;
+}
+
+async function startServersNow(context: vscode.ExtensionContext): Promise<ServerStartResult[]> {
 	const config = vscode.workspace.getConfiguration("langToolkit");
 	const output = getOutput();
 
@@ -258,25 +263,33 @@ async function startServersNow(context: vscode.ExtensionContext): Promise<void> 
 		output.warn(`Failed to create the cache directory: ${String(error)}`);
 	}
 
-	const pending: Promise<void>[] = [];
+	const pending: Promise<ServerStartResult>[] = [];
 	for (const [id, factory] of Object.entries(FACTORIES)) {
 		// 默认值只在清单的 contributes.configuration 里声明, 这里不写第二份字面量。
-		if (!config.get<boolean>(factory.setting) || clients.has(id)) continue;
-		const { client, watcher } = factory.create(context);
-		clients.set(id, client);
-		watchers.set(id, watcher);
+		if (!config.get<boolean>(factory.setting)) continue;
 		pending.push(
-			client.start().catch((error: unknown) => {
-				output.error(
-					`Failed to start the ${id.toUpperCase()} language server: ${String(error)}`
-				);
-				clients.delete(id);
-				watcher.dispose();
-				watchers.delete(id);
-			})
+			(async () => {
+				try {
+					if (!clients.has(id)) {
+						const { client, watcher } = factory.create(context);
+						clients.set(id, client);
+						watchers.set(id, watcher);
+						await client.start();
+					}
+					return { id, started: true };
+				} catch (error) {
+					output.error(
+						`Failed to start the ${id.toUpperCase()} language server: ${String(error)}`
+					);
+					clients.delete(id);
+					watchers.get(id)?.dispose();
+					watchers.delete(id);
+					return { id, started: false };
+				}
+			})()
 		);
 	}
-	await Promise.allSettled(pending);
+	return Promise.all(pending);
 }
 
 export function stopServers(): Promise<void> {
@@ -305,9 +318,9 @@ async function stopServersNow(): Promise<void> {
 	);
 }
 
-export function restartServers(context: vscode.ExtensionContext): Promise<void> {
+export function restartServers(context: vscode.ExtensionContext): Promise<ServerStartResult[]> {
 	return enqueueLifecycle(async () => {
 		await stopServersNow();
-		await startServersNow(context);
+		return startServersNow(context);
 	});
 }
