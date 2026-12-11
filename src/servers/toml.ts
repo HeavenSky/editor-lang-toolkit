@@ -36,7 +36,14 @@ function findConfigFile(from: string): string | undefined {
 const COMPAT_MAX_BYTES = 2 * 1024 * 1024;
 const SCHEMA_FETCH_TIMEOUT_MS = 20_000;
 
+// 非 `file:` URL 只来自 taplo 为工作区外文档保留的合成工作区根 `root:///`. 拉取配置后 taplo 会对
+// 全部工作区重新加载配置, 调用到这里时抛错会让 wasm 侧 panic, 语言服务进程随即退出. 这里沿用
+// taplo 官方客户端的截取写法, `root:///` 因此得到 `/`.
 export function urlToFilePath(url: string, windows = process.platform === "win32"): string {
+	if (!url.startsWith("file:")) {
+		const path = decodeURIComponent(url).slice("file://".length);
+		return windows && path.startsWith("/") ? path.slice(1) : path;
+	}
 	return fileURLToPath(url, { windows });
 }
 

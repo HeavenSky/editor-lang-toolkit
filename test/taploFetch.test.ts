@@ -15,6 +15,11 @@ describe("Taplo schema 读取", () => {
 		expect(urlToFilePath("file:///C:/project/a%23b.json", true)).toBe("C:\\project\\a#b.json");
 	});
 
+	it("taplo 的合成工作区根 root:/// 不抛错", () => {
+		expect(urlToFilePath("root:///")).toBe("/");
+		expect(urlToFilePath("root:///", true)).toBe("");
+	});
+
 	it("通过 file URI 读取并兼容处理带保留字符的本地文件", async () => {
 		const cache = fileURLToPath(new URL("../.ai-ctx/cache/taplo-tests/", import.meta.url));
 		mkdirSync(cache, { recursive: true });
