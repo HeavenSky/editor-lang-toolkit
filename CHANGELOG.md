@@ -2,6 +2,12 @@
 
 **English** · [简体中文](./zh/CHANGELOG.md)
 
+## v0.0.8 2026-12-11 TOML language server startup fix
+
+### Fixed
+
+- TOML: formatting, completion, hover and schema validation work again. In 0.0.7 the language server exited a few seconds after every start and kept restarting, so none of them was available; updating restores them without any setting change.
+
 ## v0.0.7 2026-11-30 More reliable language tools
 
 ### Fixed
