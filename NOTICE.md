@@ -7,7 +7,7 @@ copyright and license; the texts below are reproduced from the respective packag
 
 ## yaml-language-server
 
-- Version: 1.24.0
+- Version: 1.25.0
 - License: MIT
 - Copyright (c) 2017 Red Hat Inc. and others.
 - Source: https://github.com/redhat-developer/yaml-language-server
@@ -64,7 +64,7 @@ are not part of the published package.
 
 ## vscode-languageclient
 
-- Version: 10.1.0
+- Version: 10.1.2
 - License: MIT
 - Copyright (c) Microsoft Corporation
 - Source: https://github.com/microsoft/vscode-languageserver-node
